@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -28,13 +29,11 @@ def _uuid() -> Mapped[uuid.UUID]:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (
-        CheckConstraint("phone is not null or email is not null", name="users_contact_present"),
-    )
+    __table_args__ = (Index("users_email", text("lower(email)"), unique=True),)
 
     id: Mapped[uuid.UUID] = _uuid()
     phone: Mapped[str | None] = mapped_column(Text)
-    email: Mapped[str | None] = mapped_column(Text)
+    email: Mapped[str] = mapped_column(Text, nullable=False)
     display_name: Mapped[str] = mapped_column(Text, nullable=False)
 
 
@@ -45,6 +44,13 @@ class Subject(Base):
         CheckConstraint(
             "kind = 'физическое лицо' or is_individual_entrepreneur = false",
             name="subjects_entrepreneur_is_person",
+        ),
+        CheckConstraint("status in ('черновик', 'действующая', 'архив')", name="subjects_status"),
+        Index(
+            "subjects_passport_series_number",
+            "passport_series_number",
+            unique=True,
+            postgresql_where=text("passport_series_number is not null"),
         ),
     )
 
@@ -64,6 +70,7 @@ class Subject(Base):
     registration_address: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'черновик'"))
     created_by_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
     account_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     invitation_phone: Mapped[str | None] = mapped_column(Text)
@@ -74,6 +81,9 @@ class Room(Base):
     __tablename__ = "rooms"
 
     id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'Новая комната'"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_action_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     members: Mapped[list["RoomMember"]] = relationship(back_populates="room")
 
 
@@ -113,7 +123,7 @@ class Matter(Base):
             name="matters_amendment_pair",
         ),
         CheckConstraint(
-            "status in ('согласование', 'подписано частью сторон', 'заключено', 'отменено')",
+            "status in ('согласование', 'заключено', 'отменено')",
             name="matters_status",
         ),
         CheckConstraint(
@@ -122,7 +132,7 @@ class Matter(Base):
             name="matters_cancellation_status",
         ),
         CheckConstraint(
-            "status_before_cancellation is null or status_before_cancellation in ('согласование', 'подписано частью сторон')",
+            "status_before_cancellation is null or status_before_cancellation = 'согласование'",
             name="matters_status_before_cancellation",
         ),
     )
@@ -134,6 +144,8 @@ class Matter(Base):
     status_before_cancellation: Mapped[str | None] = mapped_column(Text)
     parent_matter_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("matters.id"))
     amendment_number: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class Party(Base):
@@ -165,7 +177,7 @@ class DocumentVersion(Base):
     __table_args__ = (
         UniqueConstraint("matter_id", "number", name="document_versions_matter_number"),
         CheckConstraint(
-            "status in ('черновик', 'предложена', 'принята', 'отклонена', 'заменена следующей')",
+            "status in ('черновик', 'на принятии', 'принята', 'снята')",
             name="document_versions_status",
         ),
     )
@@ -183,7 +195,7 @@ class VersionAcceptance(Base):
     __tablename__ = "version_acceptances"
     __table_args__ = (
         UniqueConstraint("version_id", "party_id", name="version_acceptances_version_party"),
-        CheckConstraint("decision in ('приняла', 'отклонила')", name="version_acceptances_decision"),
+        CheckConstraint("decision = 'приняла'", name="version_acceptances_decision"),
     )
 
     id: Mapped[uuid.UUID] = _uuid()
@@ -238,6 +250,13 @@ class PartySnapshot(Base):
 
 class ResidentialTenancyTerms(Base):
     __tablename__ = "residential_tenancy_terms"
+    __table_args__ = (
+        CheckConstraint(
+            "starts_on is null or ends_on is null or "
+            "(ends_on > starts_on and ends_on < starts_on + interval '1 year')",
+            name="residential_tenancy_terms_short_term",
+        ),
+    )
 
     version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_versions.id"), primary_key=True)
     address: Mapped[str | None] = mapped_column(Text)
@@ -284,3 +303,76 @@ class MessageTextRevision(Base):
     message_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("messages.id"), nullable=False)
     edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     previous_text: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class PropertyObject(Base):
+    __tablename__ = "property_objects"
+    __table_args__ = (
+        CheckConstraint("category = 'недвижимое имущество'", name="property_objects_category"),
+        CheckConstraint(
+            "object_type in ('квартира', 'жилая комната', 'жилой дом')",
+            name="property_objects_type",
+        ),
+        CheckConstraint("status in ('черновик', 'действующая', 'архив')", name="property_objects_status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid()
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    object_type: Mapped[str] = mapped_column(Text, nullable=False)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(Text)
+    extra_characteristics: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'черновик'"))
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+
+
+class PropertyObjectSnapshot(Base):
+    __tablename__ = "property_object_snapshots"
+    __table_args__ = (UniqueConstraint("version_id", name="property_object_snapshots_version"),)
+
+    id: Mapped[uuid.UUID] = _uuid()
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_versions.id"), nullable=False)
+    property_object_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("property_objects.id", ondelete="SET NULL")
+    )
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    object_type: Mapped[str] = mapped_column(Text, nullable=False)
+    cadastral_number: Mapped[str | None] = mapped_column(Text)
+    address: Mapped[str | None] = mapped_column(Text)
+    extra_characteristics: Mapped[str | None] = mapped_column(Text)
+
+
+class CardShare(Base):
+    __tablename__ = "card_shares"
+    __table_args__ = (
+        CheckConstraint(
+            "(subject_id is not null and property_object_id is null) "
+            "or (subject_id is null and property_object_id is not null)",
+            name="card_shares_one_card",
+        ),
+        CheckConstraint("mode in ('сразу', 'только с согласия')", name="card_shares_mode"),
+        Index(
+            "card_shares_subject_recipient",
+            "subject_id",
+            "recipient_user_id",
+            unique=True,
+            postgresql_where=text("subject_id is not null"),
+        ),
+        Index(
+            "card_shares_object_recipient",
+            "property_object_id",
+            "recipient_user_id",
+            unique=True,
+            postgresql_where=text("property_object_id is not null"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid()
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subjects.id"))
+    property_object_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("property_objects.id", ondelete="CASCADE")
+    )
+    recipient_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
